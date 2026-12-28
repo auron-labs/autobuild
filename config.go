@@ -12,6 +12,8 @@ import (
 
 type Config struct {
 	Projects []Project `toml:"project"`
+	// LockPath is the lockfile beside the config file.
+	LockPath string `toml:"-"`
 }
 
 type Project struct {
@@ -33,7 +35,7 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	defer f.Close()
 
-	var cfg Config
+	cfg := Config{LockPath: filepath.Join(filepath.Dir(path), "autobuild.lock")}
 	if err := toml.NewDecoder(f).DisallowUnknownFields().Decode(&cfg); err != nil {
 		var strict *toml.StrictMissingError
 		if errors.As(err, &strict) {

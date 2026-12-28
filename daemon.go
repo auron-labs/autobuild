@@ -15,10 +15,14 @@ import (
 // Request asks the daemon to build a project. Hooks identify the repository by
 // Path and Branch; a manual rebuild names the project and ignores the branch
 // filter.
+//
+// All asks for every project that is on its tracked branch and not yet built
+// at its current commit.
 type Request struct {
 	Name   string `json:"name,omitempty"`
 	Path   string `json:"path,omitempty"`
 	Branch string `json:"branch,omitempty"`
+	All    bool   `json:"all,omitempty"`
 }
 
 // Response statuses. Error is set instead when the request was invalid.
@@ -26,17 +30,23 @@ const (
 	statusStarted = "started" // build began
 	statusQueued  = "queued"  // a build is running; one more follows it
 	statusIgnored = "ignored" // unregistered repository or non-matching branch
+	statusCurrent = "current" // already built at the checked-out commit
+	statusUnknown = "unknown" // the repository's branch or commit could not be read
 )
 
+// Response carries Status for a single project, or Projects (status by name)
+// for an All request.
 type Response struct {
-	Status string `json:"status,omitempty"`
-	Error  string `json:"error,omitempty"`
+	Status   string            `json:"status,omitempty"`
+	Projects map[string]string `json:"projects,omitempty"`
+	Error    string            `json:"error,omitempty"`
 }
 
 const maxOutputLog = 4096
 
 type Daemon struct {
 	projects []*projectState
+	lock     *Lock
 	wg       sync.WaitGroup
 }
 
@@ -44,15 +54,16 @@ type Daemon struct {
 // build runs collapse into a single follow-up build.
 type projectState struct {
 	Project
+	lock    *Lock
 	mu      sync.Mutex
 	running bool
 	pending bool
 }
 
 func NewDaemon(cfg *Config) *Daemon {
-	d := &Daemon{}
+	d := &Daemon{lock: loadLock(cfg.LockPath)}
 	for _, p := range cfg.Projects {
-		d.projects = append(d.projects, &projectState{Project: p})
+		d.projects = append(d.projects, &projectState{Project: p, lock: d.lock})
 	}
 	return d
 }
@@ -89,6 +100,9 @@ func (d *Daemon) handleConn(ctx context.Context, conn net.Conn) {
 }
 
 func (d *Daemon) Handle(ctx context.Context, req Request) Response {
+	if req.All {
+		return d.buildStale(ctx)
+	}
 	p := d.find(req)
 	if p == nil {
 		if req.Name != "" {
@@ -102,6 +116,34 @@ func (d *Daemon) Handle(ctx context.Context, req Request) Response {
 		return Response{Status: statusIgnored}
 	}
 	return Response{Status: d.enqueue(ctx, p)}
+}
+
+func (d *Daemon) buildStale(ctx context.Context) Response {
+	statuses := make(map[string]string, len(d.projects))
+	for _, p := range d.projects {
+		statuses[p.Name] = d.buildIfStale(ctx, p)
+	}
+	return Response{Projects: statuses}
+}
+
+func (d *Daemon) buildIfStale(ctx context.Context, p *projectState) string {
+	branch, err := gitIn(p.Path, "branch", "--show-current")
+	if err != nil {
+		slog.Error("reading branch", "project", p.Name, "err", err)
+		return statusUnknown
+	}
+	if p.Branch != "" && p.Branch != branch {
+		return statusIgnored
+	}
+	commit, err := gitIn(p.Path, "rev-parse", "HEAD")
+	if err != nil {
+		slog.Error("reading commit", "project", p.Name, "err", err)
+		return statusUnknown
+	}
+	if d.lock.Commit(p.Name) == commit {
+		return statusCurrent
+	}
+	return d.enqueue(ctx, p)
 }
 
 func (d *Daemon) find(req Request) *projectState {
@@ -141,10 +183,20 @@ func (d *Daemon) enqueue(ctx context.Context, p *projectState) string {
 
 func build(ctx context.Context, p *projectState) {
 	start := time.Now()
+	// Read before building: commits that land mid-build trigger their own build.
+	commit, err := gitIn(p.Path, "rev-parse", "HEAD")
+	if err != nil {
+		slog.Warn("build will not be recorded in the lockfile", "project", p.Name, "err", err)
+	}
 	if !runSteps(ctx, p, "pre_build", p.PreBuild) || !runSteps(ctx, p, "build", []string{p.Command}) {
 		return
 	}
 	slog.Info("build succeeded", "project", p.Name, "duration", time.Since(start).Round(time.Millisecond))
+	if commit != "" {
+		if err := p.lock.Set(p.Name, commit); err != nil {
+			slog.Error("recording build", "project", p.Name, "err", err)
+		}
+	}
 	runSteps(ctx, p, "post_build", p.PostBuild)
 }
 

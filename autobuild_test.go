@@ -240,3 +240,70 @@ func TestSocketRoundTrip(t *testing.T) {
 		t.Fatalf("send unknown name error = %v, want unknown project", err)
 	}
 }
+
+// gitRepo creates a repository on branch main with one commit and returns its
+// resolved path.
+func gitRepo(t *testing.T) string {
+	t.Helper()
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "init"},
+	} {
+		if _, err := gitIn(dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestBuildAllSkipsProjectsBuiltAtCurrentCommit(t *testing.T) {
+	dir := gitRepo(t)
+	cfg := loadConfig(t, "[[project]]\nname='app'\nbranch='main'\npath='"+dir+"'\ncommand='echo build >> steps'\n")
+
+	run := func(wantStatus string) {
+		t.Helper()
+		d := NewDaemon(cfg)
+		if got := d.Handle(t.Context(), Request{All: true}).Projects["app"]; got != wantStatus {
+			t.Fatalf("build --all status = %q, want %q", got, wantStatus)
+		}
+		d.wg.Wait()
+	}
+
+	run(statusStarted)
+	run(statusCurrent) // a fresh daemon reads the lockfile written by the first
+	if n := len(lines(t, filepath.Join(dir, "steps"))); n != 1 {
+		t.Fatalf("build ran %d times, want 1", n)
+	}
+
+	if _, err := gitIn(dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "next"); err != nil {
+		t.Fatal(err)
+	}
+	run(statusStarted)
+	if n := len(lines(t, filepath.Join(dir, "steps"))); n != 2 {
+		t.Fatalf("build ran %d times after a new commit, want 2", n)
+	}
+}
+
+func TestBuildAllLeavesOffBranchAndFailedProjectsUnbuilt(t *testing.T) {
+	onFeature, failing := gitRepo(t), gitRepo(t)
+	if _, err := gitIn(onFeature, "switch", "-c", "wip"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := loadConfig(t, "[[project]]\nname='feature'\nbranch='main'\npath='"+onFeature+"'\ncommand='echo build >> steps'\n"+
+		"[[project]]\nname='failing'\npath='"+failing+"'\ncommand='exit 1'\n")
+
+	d := NewDaemon(cfg)
+	got := d.Handle(t.Context(), Request{All: true}).Projects
+	d.wg.Wait()
+	if got["feature"] != statusIgnored || got["failing"] != statusStarted {
+		t.Fatalf("statuses = %v", got)
+	}
+	if n := len(lines(t, filepath.Join(onFeature, "steps"))); n != 0 {
+		t.Fatalf("off-branch project built %d times, want 0", n)
+	}
+
+	if got := NewDaemon(cfg).Handle(t.Context(), Request{All: true}).Projects["failing"]; got != statusStarted {
+		t.Fatalf("failed build was recorded: status = %q, want %q", got, statusStarted)
+	}
+}

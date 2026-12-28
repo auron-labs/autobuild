@@ -42,8 +42,13 @@ autobuild notify
 | `autobuild daemon [-c config]` | Run the daemon |
 | `autobuild notify` | Report the current repository to the daemon (for hooks) |
 | `autobuild build <name>` | Build now, regardless of branch |
+| `autobuild build --all` | Build every project on its tracked branch that is not built at its current commit |
 
 The socket defaults to `$XDG_RUNTIME_DIR/autobuild.sock`; override with `--socket`.
+
+## Lockfile
+
+After each successful build the daemon records the project's commit in `autobuild.lock`, next to the config file. `autobuild build --all` uses it to skip projects already built at their checked-out commit, so it also brings a fresh machine up to date. Deleting the lockfile makes the next `--all` rebuild everything.
 
 ## systemd user service
 

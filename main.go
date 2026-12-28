@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -72,19 +74,34 @@ func newRootCmd() *cobra.Command {
 		},
 	}
 
+	var all bool
 	rebuild := &cobra.Command{
-		Use:   "build <name>",
-		Short: "Build a project now, regardless of branch",
-		Args:  cobra.ExactArgs(1),
+		Use:   "build <name> | --all",
+		Short: "Build a project now, regardless of branch, or every project not built at its current commit",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resp, err := send(socket, Request{Name: args[0]})
+			if all == (len(args) == 1) {
+				return errors.New("pass a project name or --all")
+			}
+			if !all {
+				resp, err := send(socket, Request{Name: args[0]})
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", args[0], resp.Status)
+				return nil
+			}
+			resp, err := send(socket, Request{All: true})
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", args[0], resp.Status)
+			for _, name := range slices.Sorted(maps.Keys(resp.Projects)) {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", name, resp.Projects[name])
+			}
 			return nil
 		},
 	}
+	rebuild.Flags().BoolVar(&all, "all", false, "build every project on its tracked branch that is not built at its current commit")
 
 	root.AddCommand(daemon, notify, rebuild)
 	return root
@@ -150,7 +167,11 @@ func send(socket string, req Request) (Response, error) {
 }
 
 func git(args ...string) (string, error) {
-	out, err := exec.Command("git", args...).Output()
+	return gitIn(".", args...)
+}
+
+func gitIn(dir string, args ...string) (string, error) {
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}

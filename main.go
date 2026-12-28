@@ -37,7 +37,11 @@ func newRootCmd() *cobra.Command {
 	var configPath string
 	daemon := &cobra.Command{
 		Use:   "daemon",
-		Short: "Run the build daemon",
+		Short: "Run or manage the build daemon",
+	}
+	run := &cobra.Command{
+		Use:   "run",
+		Short: "Run the build daemon in the foreground",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sock, err := socketPath(socket)
@@ -54,7 +58,10 @@ func newRootCmd() *cobra.Command {
 			return runDaemon(configPath, sock)
 		},
 	}
-	daemon.Flags().StringVarP(&configPath, "config", "c", "", "config file (default ~/.config/autobuild/config.toml)")
+	run.Flags().StringVarP(&configPath, "config", "c", "", "config file (default ~/.config/autobuild/config.toml)")
+
+	daemon.AddCommand(run)
+	daemon.AddCommand(newServiceCmds()...)
 
 	notify := &cobra.Command{
 		Use:   "notify",

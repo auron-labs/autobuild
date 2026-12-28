@@ -39,7 +39,8 @@ autobuild notify
 
 | Command | Purpose |
 | --- | --- |
-| `autobuild daemon [-c config]` | Run the daemon |
+| `autobuild daemon run [-c config]` | Run the daemon in the foreground |
+| `autobuild daemon install\|uninstall\|start\|stop\|status` | Manage the systemd user service |
 | `autobuild notify` | Report the current repository to the daemon (for hooks) |
 | `autobuild build <name>` | Build now, regardless of branch |
 | `autobuild build --all` | Build every project on its tracked branch that is not built at its current commit |
@@ -52,23 +53,12 @@ After each successful build the daemon records the project's commit in `autobuil
 
 ## systemd user service
 
-`~/.config/systemd/user/autobuild.service`:
-
-```ini
-[Unit]
-Description=autobuild daemon
-
-[Service]
-ExecStart=%h/go/bin/autobuild daemon
-# User services do not inherit the shell PATH. Mise shims resolve the tool
-# versions from each project's own mise.toml.
-Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-Restart=on-failure
-
-[Install]
-WantedBy=default.target
-```
-
 ```sh
-systemctl --user enable --now autobuild
+autobuild daemon install     # writes ~/.config/systemd/user/autobuild.service, enables and starts it
+autobuild daemon start
+autobuild daemon stop
+autobuild daemon status
+autobuild daemon uninstall   # stops, disables, and removes the unit
 ```
+
+The unit runs the binary that `install` was invoked from. After rebuilding with `go install .`, run `systemctl --user restart autobuild`.

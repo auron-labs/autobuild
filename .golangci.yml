@@ -1,0 +1,76 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - asasalint
+    - bidichk
+    - bodyclose
+    - canonicalheader
+    - containedctx
+    - contextcheck
+    - copyloopvar
+    - durationcheck
+    - errname
+    - errorlint
+    - exhaustive
+    - fatcontext
+    - gocheckcompilerdirectives
+    - gochecknoinits
+    - gocritic
+    - godot
+    - goprintffuncname
+    - gosec
+    - intrange
+    - makezero
+    - misspell
+    - musttag
+    - nakedret
+    - nilerr
+    - noctx
+    - nolintlint
+    - perfsprint
+    - prealloc
+    - predeclared
+    - revive
+    - sloglint
+    - testifylint
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - usetesting
+    - wastedassign
+    - whitespace
+    - wrapcheck
+  settings:
+    gosec:
+      excludes:
+        # Running the commands and editing the files the user configured is what
+        # autobuild does.
+        - G204
+        - G304
+        - G703
+        # Git hooks must be executable, and the hooks and the systemd unit get
+        # the permissions such files normally have.
+        - G301
+        - G302
+        - G306
+    wrapcheck:
+      # These errors already name the operation and the path or exit status.
+      ignore-package-globs:
+        - os
+        - os/exec
+  exclusions:
+    presets:
+      # Unchecked Close and terminal output.
+      - std-error-handling
+    rules:
+      # The git, hk, and systemctl calls are short and local. Builds, which can
+      # run for long, are started with a context.
+      - linters: [noctx]
+        text: "os/exec.Command must not be called"
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports

@@ -1,99 +1,228 @@
 # autobuild
 
-A small daemon that rebuilds local projects when git hooks report new commits. Git hooks talk to it over a Unix socket.
+[![CI](https://github.com/auron-labs/autobuild/actions/workflows/ci.yml/badge.svg)](https://github.com/auron-labs/autobuild/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/auron-labs/autobuild)](https://github.com/auron-labs/autobuild/releases/latest)
+
+autobuild keeps the tools you build from source up to date. Commit, pull, or
+switch branches in a project, and it rebuilds that project in the background,
+using whatever build command you give it.
+
+It suits programs you work on and use every day: finish a change, commit it, and
+the installed version catches up without you running the build yourself.
 
 ## Install
 
+autobuild runs on Linux (x86-64 and ARM64) and needs Git. The background service
+uses systemd.
+
+Install it with [bin](https://github.com/aaronflorey/bin), which picks the right
+release for your machine:
+
 ```sh
-go install .
+bin install github.com/auron-labs/autobuild
 ```
 
-## Configure
+Or download the archive for your machine from the
+[latest release](https://github.com/auron-labs/autobuild/releases/latest) and
+put `autobuild` somewhere on your `PATH`, such as `~/.local/bin`.
 
-`~/.config/autobuild/config.toml`:
+## Get started
+
+1. Go to a project you want rebuilt, and let autobuild suggest how to build it:
+
+   ```sh
+   cd ~/Code/my-tool
+   mkdir -p ~/.config/autobuild
+   autobuild detect >> ~/.config/autobuild/config.toml
+   ```
+
+2. Open `~/.config/autobuild/config.toml` and check the suggestion. It looks
+   something like this:
+
+   ```toml
+   [[project]]
+   name = 'my-tool'
+   path = '~/Code/my-tool'
+   command = 'mise run install'
+   branch = 'main'
+   ```
+
+3. Start the background service. It also starts by itself when you next log in:
+
+   ```sh
+   autobuild daemon install
+   ```
+
+4. Still in the project, add the Git hooks that tell autobuild about new commits:
+
+   ```sh
+   autobuild hook
+   ```
+
+Now make a commit, and see what happened:
+
+```sh
+autobuild status
+```
+
+To add another project, repeat steps 1, 2, and 4. The service notices changes to
+the config file within a few seconds, so there is nothing to restart.
+
+## Configure your projects
+
+Each project is a `[[project]]` entry in `~/.config/autobuild/config.toml`:
 
 ```toml
 [[project]]
-name = "nominal"
-path = "~/Code/nominal"
-branch = "main"                       # optional; empty tracks every branch
-pre_build = ["mise run generate"]     # optional; a failure stops the build
-command = "mise run install"          # runs with `sh -c` in the project directory
-post_build = ["notify-send built"]    # optional; runs only after a successful build
+name = "my-tool"
+path = "~/Code/my-tool"
+branch = "main"
+pre_build = ["mise run generate"]
+command = "mise run install"
+post_build = ["notify-send 'my-tool is ready'"]
 ```
 
-Builds of one project never overlap. Commits that arrive during a build collapse into a single follow-up build. See [Status and logs](#status-and-logs) for what each build did.
+| Setting | Required | What it does |
+| --- | --- | --- |
+| `name` | yes | What you call the project in commands such as `autobuild build my-tool`. Must be unique. |
+| `path` | yes | The root of the repository. Starts with `/` or `~/`. |
+| `command` | yes | The command that builds the project. |
+| `branch` | no | Only rebuild for commits on this branch. Leave it out to rebuild on any branch. |
+| `pre_build` | no | Commands to run first. If one fails, the build stops. |
+| `post_build` | no | Commands to run after a successful build. |
 
-The daemon picks up changes to this file within a few seconds; no restart is needed. If an edit is invalid, it logs why and keeps the previous config. Running builds finish with the settings they started with.
+Commands run in the project's directory with `sh`.
 
-`autobuild detect`, run inside a repository, prints a suggested entry based on its mise tasks, justfile, Makefile, Taskfile, or language manifest. Check it, then append it to the config:
+If you save a mistake in the config file, autobuild logs the problem and carries
+on with the last version that worked.
+
+`autobuild detect` recognises mise tasks, justfiles, Makefiles, Taskfiles, and
+Go, Rust, Node.js, Python, and PHP projects. When it finds more than one way to
+build a project, it suggests the best match and lists the others as comments.
+
+## Build on demand
 
 ```sh
-autobuild detect >> ~/.config/autobuild/config.toml
+autobuild build my-tool   # build one project now, whatever branch it is on
+autobuild build --all     # build every project that is out of date
 ```
 
-## Hooks
+`--all` skips projects that are already built at their current commit, and
+projects that are on a branch you don't track. It is a quick way to catch up
+after setting up a new machine.
 
-Run this inside each repository:
+Two builds of the same project never run at once. If you commit several times
+during a build, autobuild builds once more when it finishes, with the latest
+code.
+
+## See what happened
+
+`autobuild status` shows what is building now, followed by the latest builds,
+how long they took, and which step failed. Add `-n 30` to see more.
+
+The full output of the last 50 builds is kept in
+`~/.local/state/autobuild/logs`, in a file named after the build's ID. Follow a
+running build with:
 
 ```sh
-autobuild hook
+tail -f ~/.local/state/autobuild/logs/42.log
 ```
 
-It makes `post-commit`, `post-merge`, and `post-checkout` run `autobuild notify`, covering commits, pulls, and branch switches. It is safe to run again.
+## Manage the service
 
-- If the repository has an `hk.pkl` and `hk` is installed, the step is added there and `hk install` is run.
-- Otherwise the git hook script is created, or the line is added to an existing shell script. This also applies to a hook that something other than hk already owns, and when `hk.pkl` cannot be edited automatically.
+```sh
+autobuild daemon status      # is it running?
+autobuild daemon stop
+autobuild daemon start
+autobuild daemon uninstall   # stop it and remove the service
+```
 
-`autobuild notify` reports the repository root and current branch. Repositories that are not in the config are ignored, so the hook can also live in a global `core.hooksPath`.
+After updating autobuild, restart the service to use the new version:
 
-## Commands
+```sh
+systemctl --user restart autobuild
+```
 
-| Command | Purpose |
-| --- | --- |
-| `autobuild daemon run [-c config]` | Run the daemon in the foreground |
-| `autobuild daemon install\|uninstall\|start\|stop\|status` | Manage the systemd user service |
-| `autobuild hook` | Add the git hooks to the current repository |
-| `autobuild notify` | Report the current repository to the daemon (for hooks) |
-| `autobuild build <name>` | Build now, regardless of branch |
-| `autobuild build --all` | Build every project on its tracked branch that is not built at its current commit |
-| `autobuild detect` | Suggest a config entry for the current repository |
-| `autobuild status [-n 10]` | Show what is building, what is queued, and recent runs |
+If you would rather not use systemd, `autobuild daemon run` runs autobuild in
+the foreground. Stop it with Ctrl+C.
 
-The socket defaults to `$XDG_RUNTIME_DIR/autobuild.sock`; override with `--socket`.
+## Troubleshooting
 
-## Status and logs
+**A commit didn't start a build.** Check that `autobuild daemon status` says the
+service is running. Then look at what it did with the commit:
 
-`autobuild status` shows each running build with its current step, then recent runs with their result, duration, and failed step. (`autobuild daemon status` shows the state of the systemd service.)
+```sh
+journalctl --user -u autobuild -e
+```
 
-State lives in `$XDG_STATE_HOME/autobuild` (default `~/.local/state/autobuild`):
+- `repository not registered` means no project in the config file has this
+  repository's path.
+- `branch not tracked` means the commit was on a branch other than the project's
+  `branch`.
+- If there is nothing about the commit, run `autobuild hook` in the repository
+  again. It is safe to repeat.
 
-- `runs.json`: the last 50 runs.
-- `logs/<ID>.log`: the full command output of each of those runs, written as the build runs, so `tail -f` follows it.
-
-The daemon logs triggers, builds, steps, and failures (with the tail of the command output) to stderr; for the service, read them with `journalctl --user -u autobuild`.
-
-### Sentry
-
-Set `SENTRY_DSN` to report daemon errors and failed builds. Command output is not sent. For the service, run `systemctl --user edit autobuild`, add the following, then `systemctl --user restart autobuild`:
+**A build works in the terminal but fails in autobuild.** The service doesn't
+load your shell's configuration, so it may not find the same programs. It looks
+in mise's shims, `~/.local/bin`, `/usr/local/bin`, `/usr/bin`, and `/bin`. To
+add more places, run `systemctl --user edit autobuild`, set the full list, and
+restart the service:
 
 ```ini
 [Service]
-Environment=SENTRY_DSN=https://key@host/1
+Environment=PATH=%h/go/bin:%h/.cargo/bin:%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ```
 
-## Lockfile
+**`autobuild hook` couldn't change a hook.** An existing hook that isn't a shell
+script is left alone. Add `autobuild notify` to it yourself. A hook that isn't
+executable is also left alone; make it executable with `chmod +x` if you want it
+to run.
 
-After each successful build the daemon records the project's commit in `autobuild.lock`, next to the config file. `autobuild build --all` uses it to skip projects already built at their checked-out commit, so it also brings a fresh machine up to date. Deleting the lockfile makes the next `--all` rebuild everything.
+**`connecting to daemon (is it running?)`** The service is stopped. Start it with
+`autobuild daemon start`.
 
-## systemd user service
+## More detail
+
+- **Hooks.** `autobuild hook` sets up `post-commit`, `post-merge`, and
+  `post-checkout`. If the repository uses [hk](https://hk.jdx.dev) and hk is
+  installed, the hooks go in `hk.pkl`, which you can commit: they do nothing for
+  people who don't have autobuild. Otherwise they are added to the repository's
+  Git hooks, next to anything already there.
+- **Files.** Next to the config file, `autobuild.lock` records the last commit
+  built for each project. Delete it to make `autobuild build --all` rebuild
+  everything. Build history is in `~/.local/state/autobuild`, or
+  `$XDG_STATE_HOME/autobuild` if you set that.
+- **Error reporting.** autobuild sends nothing anywhere by default. To report
+  failed builds and errors in the service to your own
+  [Sentry](https://sentry.io) project, run `systemctl --user edit autobuild`, add
+  the lines below, and restart the service. Reports include the project's name
+  but not the build's output.
+
+  ```ini
+  [Service]
+  Environment=SENTRY_DSN=https://key@host/1
+  ```
+
+Run `autobuild --help`, or add `--help` to any command, for every option.
+
+## Development
+
+The tools and tasks are defined in `mise.toml`, so all you need is
+[mise](https://mise.jdx.dev):
 
 ```sh
-autobuild daemon install     # writes ~/.config/systemd/user/autobuild.service, enables and starts it
-autobuild daemon start
-autobuild daemon stop
-autobuild daemon status
-autobuild daemon uninstall   # stops, disables, and removes the unit
+mise run setup     # download modules and install the Git hooks
+mise run test
+mise run check     # every lint and format check; `mise run fix` applies fixes
+mise run build     # builds bin/autobuild
+mise run install   # builds and installs to ~/.local/bin
 ```
 
-The unit runs the binary that `install` was invoked from. After rebuilding with `go install .`, run `systemctl --user restart autobuild`.
+Commits follow [Conventional Commits](https://www.conventionalcommits.org).
+release-please keeps a release pull request open on `main`. Merging it publishes
+the next version through
+[release-actions](https://github.com/auron-labs/release-actions).
+
+## License
+
+[MIT](LICENSE)

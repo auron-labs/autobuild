@@ -59,8 +59,10 @@ func suggestConfig(w io.Writer, root string) error {
 	for _, other := range found[1:] {
 		fmt.Fprintf(w, "# Also found %s: %s\n", other.source, strings.Join(append(other.preBuild, other.command), " && "))
 	}
-	_, err = w.Write(data)
-	return err
+	if _, err := w.Write(data); err != nil {
+		return fmt.Errorf("writing suggestion: %w", err)
+	}
+	return nil
 }
 
 // defaultBranch prefers the remote's default, so that running detect from a

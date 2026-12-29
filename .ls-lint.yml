@@ -1,0 +1,8 @@
+ls:
+  .go: snake_case
+
+ignore:
+  - .git
+  - .synfolio
+  - bin
+  - dist

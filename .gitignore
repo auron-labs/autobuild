@@ -56,3 +56,6 @@ nohup.out
 !.env.example
 !.env.ci
 # END genignore
+/autobuild
+/bin/
+/dist/

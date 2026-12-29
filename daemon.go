@@ -125,7 +125,7 @@ func logProjects(projects []Project) {
 // Serve handles connections until ctx is cancelled, then waits for running
 // builds to be stopped.
 func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
-	defer context.AfterFunc(ctx, func() { ln.Close() })()
+	defer context.AfterFunc(ctx, func() { _ = ln.Close() })()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -143,7 +143,10 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 func (d *Daemon) handleConn(ctx context.Context, conn net.Conn) {
 	defer reportPanic()
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		logError("", "setting connection deadline", err)
+		return
+	}
 
 	var req Request
 	if err := json.NewDecoder(conn).Decode(&req); err != nil {

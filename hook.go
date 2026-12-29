@@ -103,7 +103,7 @@ func installHkHooks(w io.Writer, root, hooksDir string) ([]string, error) {
 	}
 	if _, err := exec.LookPath("hk"); err != nil {
 		fmt.Fprintln(w, "hk.pkl found, but hk is not installed")
-		return nil, nil
+		return nil, nil //nolint:nilerr // The caller falls back to plain hook scripts.
 	}
 
 	// hk refuses to install over hooks it did not write, so those stay scripts.

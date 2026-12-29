@@ -51,12 +51,12 @@ func TestLoadConfigRejectsInvalid(t *testing.T) {
 }
 
 func TestLoadConfigResolvesSymlinkedPath(t *testing.T) {
-	real := t.TempDir()
+	target := t.TempDir()
 	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(real, link); err != nil {
+	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	want, _ := filepath.EvalSymlinks(real)
+	want, _ := filepath.EvalSymlinks(target)
 
 	cfg := loadConfig(t, "[[project]]\nname='a'\npath='"+link+"'\ncommand='true'")
 	if got := cfg.Projects[0].Path; got != want {
@@ -209,7 +209,7 @@ func TestShutdownStopsRunningBuild(t *testing.T) {
 	d := newDaemon(t, cfg)
 
 	ctx, cancel := context.WithCancel(t.Context())
-	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "s.sock"))
+	ln, err := new(net.ListenConfig).Listen(ctx, "unix", filepath.Join(t.TempDir(), "s.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,20 +235,20 @@ func TestSocketRoundTrip(t *testing.T) {
 	d := newDaemon(t, loadConfig(t, "[[project]]\nname='app'\nbranch='main'\npath='"+dir+"'\ncommand='echo build >> steps'\n"))
 
 	sock := filepath.Join(t.TempDir(), "s.sock")
-	ln, err := net.Listen("unix", sock)
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "unix", sock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	go d.Serve(t.Context(), ln)
+	go func() { _ = d.Serve(t.Context(), ln) }()
 
-	resp, err := send(sock, Request{Path: dir, Branch: "main"})
+	resp, err := send(t.Context(), sock, Request{Path: dir, Branch: "main"})
 	if err != nil || resp.Status != statusStarted {
 		t.Fatalf("send = %+v, %v; want status %q", resp, err, statusStarted)
 	}
 	waitFor(t, func() bool { return len(lines(t, filepath.Join(dir, "steps"))) == 1 })
 	d.wg.Wait()
 
-	if _, err := send(sock, Request{Name: "nope"}); err == nil || !strings.Contains(err.Error(), "unknown project") {
+	if _, err := send(t.Context(), sock, Request{Name: "nope"}); err == nil || !strings.Contains(err.Error(), "unknown project") {
 		t.Fatalf("send unknown name error = %v, want unknown project", err)
 	}
 }
@@ -363,16 +363,16 @@ func TestHistorySurvivesRestartAndIsBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var logs []string
+	logs := make([]string, 0, maxRuns+1)
 	for range maxRuns + 1 {
 		run := Run{Project: "app", Result: resultRunning}
-		h.Start(&run).Close()
+		_ = h.Start(&run).Close()
 		logs = append(logs, run.Log)
 		run.Result = resultSucceeded
 		h.Update(run)
 	}
 	unfinished := Run{Project: "app", Result: resultRunning}
-	h.Start(&unfinished).Close()
+	_ = h.Start(&unfinished).Close()
 
 	h, err = openHistory(dir)
 	if err != nil {

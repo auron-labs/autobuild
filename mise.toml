@@ -1,0 +1,46 @@
+[tools]
+betterleaks = "1.10.1"
+go = "1.24.4"
+golangci-lint = "2.16.0"
+goreleaser = "2.20.7"
+hk = "2.19.0"
+ls-lint = "2.3.2"
+pkl = "0.33.2"
+tombi = "1.12.10"
+zizmor = "1.33.1"
+
+[env]
+BETTERLEAKS_CONFIG = "{{ config_root }}/.betterleaks.toml"
+
+[tasks.setup]
+description = "Install dependencies and Git hooks"
+depends = ["deps"]
+run = "hk install --mise"
+
+[tasks.deps]
+description = "Download Go modules"
+run = "go mod download"
+
+[tasks.build]
+description = "Build the CLI into bin/"
+run = "go build -o bin/autobuild ."
+
+[tasks.run]
+description = "Run the CLI from source"
+run = "go run ."
+
+[tasks.test]
+description = "Run the test suite"
+run = "go test ./..."
+
+[tasks.check]
+description = "Run every lint and format check"
+run = "hk check --all"
+
+[tasks.fix]
+description = "Apply automatic lint and format fixes"
+run = "hk fix --all"
+
+[tasks.install]
+description = "Build and install the CLI into ~/.local/bin"
+run = 'go build -o "$HOME/.local/bin/autobuild" .'

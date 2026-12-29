@@ -1,3 +1,4 @@
+// Command autobuild rebuilds local projects when git hooks report new commits.
 package main
 
 import (
@@ -21,6 +22,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// version is set by the release build.
+var version = "dev"
+
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
 		os.Exit(1)
@@ -32,6 +36,7 @@ func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:          "autobuild",
 		Short:        "Rebuild projects when git hooks report new commits",
+		Version:      version,
 		SilenceUsage: true,
 	}
 	root.PersistentFlags().StringVar(&socket, "socket", "", "daemon socket (default $XDG_RUNTIME_DIR/autobuild.sock)")
@@ -45,7 +50,7 @@ func newRootCmd() *cobra.Command {
 		Use:   "run",
 		Short: "Run the build daemon in the foreground",
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(_ *cobra.Command, _ []string) error {
 			sock, err := socketPath(socket)
 			if err != nil {
 				return err
@@ -69,7 +74,7 @@ func newRootCmd() *cobra.Command {
 		Use:   "notify",
 		Short: "Report the current repository and branch to the daemon (for git hooks)",
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			root, err := git("rev-parse", "--show-toplevel")
 			if err != nil {
 				return err
@@ -78,7 +83,7 @@ func newRootCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = send(socket, Request{Path: root, Branch: branch})
+			_, err = send(cmd.Context(), socket, Request{Path: root, Branch: branch})
 			return err
 		},
 	}
@@ -93,14 +98,14 @@ func newRootCmd() *cobra.Command {
 				return errors.New("pass a project name or --all")
 			}
 			if !all {
-				resp, err := send(socket, Request{Name: args[0]})
+				resp, err := send(cmd.Context(), socket, Request{Name: args[0]})
 				if err != nil {
 					return err
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", args[0], resp.Status)
 				return nil
 			}
-			resp, err := send(socket, Request{All: true})
+			resp, err := send(cmd.Context(), socket, Request{All: true})
 			if err != nil {
 				return err
 			}
@@ -117,8 +122,8 @@ func newRootCmd() *cobra.Command {
 		Use:   "status",
 		Short: "Show what the daemon is building and its recent runs",
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			resp, err := send(socket, Request{Status: true})
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			resp, err := send(cmd.Context(), socket, Request{Status: true})
 			if err != nil {
 				return err
 			}
@@ -131,7 +136,7 @@ func newRootCmd() *cobra.Command {
 		Use:   "detect",
 		Short: "Suggest a config entry for the current repository",
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			root, err := git("rev-parse", "--show-toplevel")
 			if err != nil {
 				return err
@@ -144,7 +149,7 @@ func newRootCmd() *cobra.Command {
 		Use:   "hook",
 		Short: "Add git hooks to the current repository that notify the daemon",
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			root, err := git("rev-parse", "--show-toplevel")
 			if err != nil {
 				return err
@@ -203,17 +208,17 @@ func runDaemon(configPath, sock string) (err error) {
 		return err
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	// A previous daemon that was killed leaves its socket file behind.
 	if err := os.Remove(sock); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("removing stale socket: %w", err)
 	}
-	ln, err := net.Listen("unix", sock)
+	ln, err := new(net.ListenConfig).Listen(ctx, "unix", sock)
 	if err != nil {
 		return fmt.Errorf("listening on %s: %w", sock, err)
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	slog.Info("daemon started", "socket", sock, "config", configPath, "state", stateDir, "projects", len(cfg.Projects))
 	logProjects(cfg.Projects)
@@ -240,12 +245,12 @@ func stateDir() (string, error) {
 	return filepath.Join(home, ".local", "state", "autobuild"), nil
 }
 
-func send(socket string, req Request) (Response, error) {
+func send(ctx context.Context, socket string, req Request) (Response, error) {
 	sock, err := socketPath(socket)
 	if err != nil {
 		return Response{}, err
 	}
-	conn, err := net.Dial("unix", sock)
+	conn, err := new(net.Dialer).DialContext(ctx, "unix", sock)
 	if err != nil {
 		return Response{}, fmt.Errorf("connecting to daemon (is it running?): %w", err)
 	}

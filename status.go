@@ -66,7 +66,7 @@ func printStatus(w io.Writer, resp Response, limit int) error {
 		}
 	}
 	if err := table.Flush(); err != nil {
-		return err
+		return fmt.Errorf("writing status: %w", err)
 	}
 	if logDir != "" {
 		fmt.Fprintf(w, "\nFull output: %s\n", filepath.Join(logDir, "<ID>.log"))

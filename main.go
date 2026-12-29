@@ -126,7 +126,20 @@ func newRootCmd() *cobra.Command {
 	}
 	status.Flags().IntVarP(&limit, "limit", "n", 10, "number of finished runs to show")
 
-	root.AddCommand(daemon, notify, rebuild, status)
+	detect := &cobra.Command{
+		Use:   "detect",
+		Short: "Suggest a config entry for the current repository",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			root, err := git("rev-parse", "--show-toplevel")
+			if err != nil {
+				return err
+			}
+			return suggestConfig(cmd.OutOrStdout(), root)
+		},
+	}
+
+	root.AddCommand(daemon, notify, rebuild, status, detect)
 	return root
 }
 

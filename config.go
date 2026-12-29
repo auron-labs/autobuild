@@ -23,9 +23,9 @@ type Project struct {
 	Path    string `toml:"path"`
 	Command string `toml:"command"`
 	// Branch limits hook-triggered builds to this branch; empty means any.
-	Branch    string   `toml:"branch"`
-	PreBuild  []string `toml:"pre_build"`
-	PostBuild []string `toml:"post_build"`
+	Branch    string   `toml:"branch,omitempty"`
+	PreBuild  []string `toml:"pre_build,omitempty"`
+	PostBuild []string `toml:"post_build,omitempty"`
 }
 
 func LoadConfig(path string) (*Config, error) {

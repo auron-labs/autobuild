@@ -24,6 +24,13 @@ post_build = ["notify-send built"]    # optional; runs only after a successful b
 
 Builds of one project never overlap. Commits that arrive during a build collapse into a single follow-up build. See [Status and logs](#status-and-logs) for what each build did.
 
+`autobuild detect`, run inside a repository, prints a suggested entry based on its mise tasks, justfile, Makefile, Taskfile, or language manifest. Check it, append it to the config, and restart the daemon:
+
+```sh
+autobuild detect >> ~/.config/autobuild/config.toml
+systemctl --user restart autobuild
+```
+
 ## Hooks
 
 Add the same hook to each repository (`post-commit`, `post-merge`, and `post-checkout` cover commits, pulls, and branch switches):
@@ -44,6 +51,7 @@ autobuild notify
 | `autobuild notify` | Report the current repository to the daemon (for hooks) |
 | `autobuild build <name>` | Build now, regardless of branch |
 | `autobuild build --all` | Build every project on its tracked branch that is not built at its current commit |
+| `autobuild detect` | Suggest a config entry for the current repository |
 | `autobuild status [-n 10]` | Show what is building, what is queued, and recent runs |
 
 The socket defaults to `$XDG_RUNTIME_DIR/autobuild.sock`; override with `--socket`.

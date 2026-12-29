@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -56,28 +58,68 @@ type Response struct {
 const maxOutputLog = 4096
 
 type Daemon struct {
-	projects []*projectState
-	lock     *Lock
-	history  *History
-	wg       sync.WaitGroup
-}
-
-// projectState serialises builds of one project: triggers that arrive while a
-// build runs collapse into a single follow-up build.
-type projectState struct {
-	Project
 	lock    *Lock
-	mu      sync.Mutex
-	running bool
-	pending string // trigger of the queued follow-up build, empty if none
+	history *History
+	wg      sync.WaitGroup
+
+	mu       sync.Mutex
+	projects []Project // replaced, never modified, when the config is reloaded
+	// running has an entry for each project being built, serialising its builds:
+	// triggers that arrive meanwhile collapse into one follow-up build. The value
+	// is that build's trigger, or empty if none is queued.
+	running map[string]string
 }
 
 func NewDaemon(cfg *Config, history *History) *Daemon {
-	d := &Daemon{lock: loadLock(cfg.LockPath), history: history}
-	for _, p := range cfg.Projects {
-		d.projects = append(d.projects, &projectState{Project: p, lock: d.lock})
+	return &Daemon{lock: loadLock(cfg.LockPath), history: history, projects: cfg.Projects, running: map[string]string{}}
+}
+
+// watchConfig reloads the projects when the config file's content differs from
+// loaded. It polls, which also covers editors that replace the file and
+// symlinked configs. A config that does not load leaves the previous one in use.
+func (d *Daemon) watchConfig(ctx context.Context, path string, loaded []byte, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	previous, readFailure := loaded, ""
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if err.Error() != readFailure {
+				readFailure = err.Error()
+				slog.Error("reading config, keeping the loaded one", "path", path, "err", err)
+			}
+			continue
+		}
+		readFailure = ""
+		// Wait for two identical reads so a half-written file is not loaded.
+		settled := bytes.Equal(data, previous)
+		previous = data
+		if !settled || bytes.Equal(data, loaded) {
+			continue
+		}
+		loaded = data
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			slog.Error("reloading config, keeping the previous one", "path", path, "err", err)
+			continue
+		}
+		d.mu.Lock()
+		d.projects = cfg.Projects
+		d.mu.Unlock()
+		slog.Info("config reloaded", "path", path, "projects", len(cfg.Projects))
+		logProjects(cfg.Projects)
 	}
-	return d
+}
+
+func logProjects(projects []Project) {
+	for _, p := range projects {
+		slog.Info("watching project", "project", p.Name, "path", p.Path, "branch", p.Branch)
+	}
 }
 
 // Serve handles connections until ctx is cancelled, then waits for running
@@ -120,8 +162,8 @@ func (d *Daemon) Handle(ctx context.Context, req Request) Response {
 	if req.All {
 		return d.buildStale(ctx)
 	}
-	p := d.find(req)
-	if p == nil {
+	p, found := d.find(req)
+	if !found {
 		if req.Name != "" {
 			slog.Warn("rejecting build: unknown project", "name", req.Name)
 			return Response{Error: fmt.Sprintf("unknown project %q", req.Name)}
@@ -137,31 +179,33 @@ func (d *Daemon) Handle(ctx context.Context, req Request) Response {
 	if req.Name != "" {
 		trigger = triggerManual
 	}
-	return Response{Status: d.enqueue(ctx, p, trigger)}
+	return Response{Status: d.enqueue(ctx, p.Name, trigger)}
 }
 
 func (d *Daemon) status() Response {
 	resp := Response{Runs: d.history.Runs()}
-	for _, p := range d.projects {
-		p.mu.Lock()
-		if p.pending != "" {
-			resp.Queued = append(resp.Queued, p.Name)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for name, pending := range d.running {
+		if pending != "" {
+			resp.Queued = append(resp.Queued, name)
 		}
-		p.mu.Unlock()
 	}
+	slices.Sort(resp.Queued)
 	return resp
 }
 
 func (d *Daemon) buildStale(ctx context.Context) Response {
-	statuses := make(map[string]string, len(d.projects))
-	for _, p := range d.projects {
+	projects := d.snapshot()
+	statuses := make(map[string]string, len(projects))
+	for _, p := range projects {
 		statuses[p.Name] = d.buildIfStale(ctx, p)
 	}
 	slog.Info("build all requested", "statuses", statuses)
 	return Response{Projects: statuses}
 }
 
-func (d *Daemon) buildIfStale(ctx context.Context, p *projectState) string {
+func (d *Daemon) buildIfStale(ctx context.Context, p Project) string {
 	branch, err := gitIn(p.Path, "branch", "--show-current")
 	if err != nil {
 		logError(p.Name, "reading branch", err)
@@ -178,50 +222,62 @@ func (d *Daemon) buildIfStale(ctx context.Context, p *projectState) string {
 	if d.lock.Commit(p.Name) == commit {
 		return statusCurrent
 	}
-	return d.enqueue(ctx, p, triggerAll)
+	return d.enqueue(ctx, p.Name, triggerAll)
 }
 
-func (d *Daemon) find(req Request) *projectState {
-	for _, p := range d.projects {
+func (d *Daemon) snapshot() []Project {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.projects
+}
+
+func (d *Daemon) find(req Request) (Project, bool) {
+	for _, p := range d.snapshot() {
 		if (req.Name != "" && p.Name == req.Name) || (req.Name == "" && p.Path == req.Path) {
-			return p
+			return p, true
 		}
 	}
-	return nil
+	return Project{}, false
 }
 
-func (d *Daemon) enqueue(ctx context.Context, p *projectState, trigger string) string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.running {
-		p.pending = trigger
-		slog.Info("build queued behind the running one", "project", p.Name, "trigger", trigger)
+func (d *Daemon) enqueue(ctx context.Context, name, trigger string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, building := d.running[name]; building {
+		d.running[name] = trigger
+		slog.Info("build queued behind the running one", "project", name, "trigger", trigger)
 		return statusQueued
 	}
-	p.running = true
+	d.running[name] = ""
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
 		defer reportPanic()
 		for {
-			d.build(ctx, p, trigger)
-			p.mu.Lock()
-			trigger, p.pending = p.pending, ""
+			// Looked up each time, so a queued build uses the reloaded config.
+			if p, found := d.find(Request{Name: name}); found {
+				d.build(ctx, p, trigger)
+			} else {
+				slog.Info("skipping build: project removed from config", "project", name)
+			}
+			d.mu.Lock()
+			trigger = d.running[name]
 			if trigger == "" || ctx.Err() != nil {
 				if trigger != "" {
-					slog.Info("dropping queued build: shutting down", "project", p.Name)
+					slog.Info("dropping queued build: shutting down", "project", name)
 				}
-				p.running = false
-				p.mu.Unlock()
+				delete(d.running, name)
+				d.mu.Unlock()
 				return
 			}
-			p.mu.Unlock()
+			d.running[name] = ""
+			d.mu.Unlock()
 		}
 	}()
 	return statusStarted
 }
 
-func (d *Daemon) build(ctx context.Context, p *projectState, trigger string) {
+func (d *Daemon) build(ctx context.Context, p Project, trigger string) {
 	// Read before building: commits that land mid-build trigger their own build.
 	commit, err := gitIn(p.Path, "rev-parse", "HEAD")
 	if err != nil {
@@ -239,7 +295,7 @@ func (d *Daemon) build(ctx context.Context, p *projectState, trigger string) {
 		d.runSteps(ctx, p, &run, out, "build", []string{p.Command})
 	if ok {
 		if commit != "" {
-			if err := p.lock.Set(p.Name, commit); err != nil {
+			if err := d.lock.Set(p.Name, commit); err != nil {
 				logError(p.Name, "recording build", err)
 			}
 		}
@@ -260,7 +316,7 @@ func (d *Daemon) build(ctx context.Context, p *projectState, trigger string) {
 }
 
 // runSteps runs commands in order and stops at the first failure.
-func (d *Daemon) runSteps(ctx context.Context, p *projectState, run *Run, out *os.File, stage string, commands []string) bool {
+func (d *Daemon) runSteps(ctx context.Context, p Project, run *Run, out *os.File, stage string, commands []string) bool {
 	log := slog.With("project", p.Name, "run", run.ID, "stage", stage)
 	for _, command := range commands {
 		run.Stage, run.Command = stage, command

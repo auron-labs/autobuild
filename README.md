@@ -24,21 +24,26 @@ post_build = ["notify-send built"]    # optional; runs only after a successful b
 
 Builds of one project never overlap. Commits that arrive during a build collapse into a single follow-up build. See [Status and logs](#status-and-logs) for what each build did.
 
-`autobuild detect`, run inside a repository, prints a suggested entry based on its mise tasks, justfile, Makefile, Taskfile, or language manifest. Check it, append it to the config, and restart the daemon:
+The daemon picks up changes to this file within a few seconds; no restart is needed. If an edit is invalid, it logs why and keeps the previous config. Running builds finish with the settings they started with.
+
+`autobuild detect`, run inside a repository, prints a suggested entry based on its mise tasks, justfile, Makefile, Taskfile, or language manifest. Check it, then append it to the config:
 
 ```sh
 autobuild detect >> ~/.config/autobuild/config.toml
-systemctl --user restart autobuild
 ```
 
 ## Hooks
 
-Add the same hook to each repository (`post-commit`, `post-merge`, and `post-checkout` cover commits, pulls, and branch switches):
+Run this inside each repository:
 
 ```sh
-#!/bin/sh
-autobuild notify
+autobuild hook
 ```
+
+It makes `post-commit`, `post-merge`, and `post-checkout` run `autobuild notify`, covering commits, pulls, and branch switches. It is safe to run again.
+
+- If the repository has an `hk.pkl` and `hk` is installed, the step is added there and `hk install` is run.
+- Otherwise the git hook script is created, or the line is added to an existing shell script. This also applies to a hook that something other than hk already owns, and when `hk.pkl` cannot be edited automatically.
 
 `autobuild notify` reports the repository root and current branch. Repositories that are not in the config are ignored, so the hook can also live in a global `core.hooksPath`.
 
@@ -48,6 +53,7 @@ autobuild notify
 | --- | --- |
 | `autobuild daemon run [-c config]` | Run the daemon in the foreground |
 | `autobuild daemon install\|uninstall\|start\|stop\|status` | Manage the systemd user service |
+| `autobuild hook` | Add the git hooks to the current repository |
 | `autobuild notify` | Report the current repository to the daemon (for hooks) |
 | `autobuild build <name>` | Build now, regardless of branch |
 | `autobuild build --all` | Build every project on its tracked branch that is not built at its current commit |

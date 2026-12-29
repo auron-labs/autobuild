@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/getsentry/sentry-go"
 	"github.com/spf13/cobra"
@@ -139,7 +140,20 @@ func newRootCmd() *cobra.Command {
 		},
 	}
 
-	root.AddCommand(daemon, notify, rebuild, status, detect)
+	hook := &cobra.Command{
+		Use:   "hook",
+		Short: "Add git hooks to the current repository that notify the daemon",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			root, err := git("rev-parse", "--show-toplevel")
+			if err != nil {
+				return err
+			}
+			return installHooks(cmd.OutOrStdout(), root)
+		},
+	}
+
+	root.AddCommand(daemon, notify, rebuild, status, detect, hook)
 	return root
 }
 
@@ -153,6 +167,8 @@ func socketPath(flag string) (string, error) {
 	}
 	return filepath.Join(runtimeDir, "autobuild.sock"), nil
 }
+
+const configPollInterval = 2 * time.Second
 
 func runDaemon(configPath, sock string) (err error) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
@@ -169,6 +185,11 @@ func runDaemon(configPath, sock string) (err error) {
 	}()
 	defer reportPanic()
 
+	// Read before loading, so an edit made in between is still picked up.
+	loaded, err := os.ReadFile(configPath)
+	if err != nil {
+		return fmt.Errorf("reading config: %w", err)
+	}
 	cfg, err := LoadConfig(configPath)
 	if err != nil {
 		return err
@@ -195,10 +216,13 @@ func runDaemon(configPath, sock string) (err error) {
 	defer stop()
 
 	slog.Info("daemon started", "socket", sock, "config", configPath, "state", stateDir, "projects", len(cfg.Projects))
-	for _, p := range cfg.Projects {
-		slog.Info("watching project", "project", p.Name, "path", p.Path, "branch", p.Branch)
-	}
-	if err := NewDaemon(cfg, history).Serve(ctx, ln); err != nil {
+	logProjects(cfg.Projects)
+	daemon := NewDaemon(cfg, history)
+	go func() {
+		defer reportPanic()
+		daemon.watchConfig(ctx, configPath, loaded, configPollInterval)
+	}()
+	if err := daemon.Serve(ctx, ln); err != nil {
 		return err
 	}
 	slog.Info("daemon stopped")

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/getsentry/sentry-go"
 	"github.com/spf13/cobra"
 )
 
@@ -110,7 +111,22 @@ func newRootCmd() *cobra.Command {
 	}
 	rebuild.Flags().BoolVar(&all, "all", false, "build every project on its tracked branch that is not built at its current commit")
 
-	root.AddCommand(daemon, notify, rebuild)
+	var limit int
+	status := &cobra.Command{
+		Use:   "status",
+		Short: "Show what the daemon is building and its recent runs",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			resp, err := send(socket, Request{Status: true})
+			if err != nil {
+				return err
+			}
+			return printStatus(cmd.OutOrStdout(), resp, limit)
+		},
+	}
+	status.Flags().IntVarP(&limit, "limit", "n", 10, "number of finished runs to show")
+
+	root.AddCommand(daemon, notify, rebuild, status)
 	return root
 }
 
@@ -125,10 +141,30 @@ func socketPath(flag string) (string, error) {
 	return filepath.Join(runtimeDir, "autobuild.sock"), nil
 }
 
-func runDaemon(configPath, sock string) error {
+func runDaemon(configPath, sock string) (err error) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 
+	// The SDK reads SENTRY_DSN itself and does nothing without it.
+	if err := sentry.Init(sentry.ClientOptions{}); err != nil {
+		slog.Warn("error reporting disabled", "err", err)
+	}
+	defer func() {
+		if err != nil {
+			sentry.CaptureException(err)
+		}
+		sentry.Flush(sentryFlushTimeout)
+	}()
+	defer reportPanic()
+
 	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		return err
+	}
+	stateDir, err := stateDir()
+	if err != nil {
+		return err
+	}
+	history, err := openHistory(stateDir)
 	if err != nil {
 		return err
 	}
@@ -145,8 +181,26 @@ func runDaemon(configPath, sock string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	slog.Info("daemon started", "socket", sock, "projects", len(cfg.Projects))
-	return NewDaemon(cfg).Serve(ctx, ln)
+	slog.Info("daemon started", "socket", sock, "config", configPath, "state", stateDir, "projects", len(cfg.Projects))
+	for _, p := range cfg.Projects {
+		slog.Info("watching project", "project", p.Name, "path", p.Path, "branch", p.Branch)
+	}
+	if err := NewDaemon(cfg, history).Serve(ctx, ln); err != nil {
+		return err
+	}
+	slog.Info("daemon stopped")
+	return nil
+}
+
+func stateDir() (string, error) {
+	if dir := os.Getenv("XDG_STATE_HOME"); dir != "" {
+		return filepath.Join(dir, "autobuild"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("locating state directory: %w", err)
+	}
+	return filepath.Join(home, ".local", "state", "autobuild"), nil
 }
 
 func send(socket string, req Request) (Response, error) {
@@ -180,6 +234,10 @@ func git(args ...string) (string, error) {
 func gitIn(dir string, args ...string) (string, error) {
 	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
 	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+		}
 		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 	return strings.TrimSpace(string(out)), nil

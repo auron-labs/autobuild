@@ -60,12 +60,16 @@ func (l *Lock) Set(name, commit string) error {
 	if err != nil {
 		return fmt.Errorf("encoding lockfile: %w", err)
 	}
-	tmp := l.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	if err := writeFileAtomic(l.path, data, 0o644); err != nil {
 		return fmt.Errorf("writing lockfile: %w", err)
 	}
-	if err := os.Rename(tmp, l.path); err != nil {
-		return fmt.Errorf("replacing lockfile: %w", err)
-	}
 	return nil
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }

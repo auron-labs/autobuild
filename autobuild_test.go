@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +62,15 @@ func TestLoadConfigResolvesSymlinkedPath(t *testing.T) {
 	if got := cfg.Projects[0].Path; got != want {
 		t.Fatalf("Path = %q, want %q", got, want)
 	}
+}
+
+func newDaemon(t *testing.T, cfg *Config) *Daemon {
+	t.Helper()
+	history, err := openHistory(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewDaemon(cfg, history)
 }
 
 // lines returns the non-empty lines of a file, or nil if it does not exist.
@@ -139,7 +150,7 @@ func TestHandleBuildFlow(t *testing.T) {
 			if tc.post != "" {
 				toml += "post_build=['" + tc.post + "']\n"
 			}
-			d := NewDaemon(loadConfig(t, toml))
+			d := newDaemon(t, loadConfig(t, toml))
 			req := tc.req
 			if req.Path == "{dir}" {
 				req.Path = dir
@@ -160,7 +171,7 @@ func TestHandleBuildFlow(t *testing.T) {
 }
 
 func TestHandleUnknownProjectName(t *testing.T) {
-	d := NewDaemon(&Config{})
+	d := newDaemon(t, &Config{})
 	if resp := d.Handle(t.Context(), Request{Name: "nope"}); resp.Error == "" {
 		t.Fatalf("Handle = %+v, want error", resp)
 	}
@@ -170,7 +181,7 @@ func TestTriggersDuringBuildCollapseIntoOneRebuild(t *testing.T) {
 	dir, _ := filepath.EvalSymlinks(t.TempDir())
 	cfg := loadConfig(t, "[[project]]\nname='app'\npath='"+dir+"'\n"+
 		"command='echo start >> starts; while [ ! -e release ]; do sleep 0.01; done'\n")
-	d := NewDaemon(cfg)
+	d := newDaemon(t, cfg)
 	req := Request{Name: "app"}
 
 	if got := d.Handle(t.Context(), req).Status; got != statusStarted {
@@ -195,7 +206,7 @@ func TestTriggersDuringBuildCollapseIntoOneRebuild(t *testing.T) {
 func TestShutdownStopsRunningBuild(t *testing.T) {
 	dir, _ := filepath.EvalSymlinks(t.TempDir())
 	cfg := loadConfig(t, "[[project]]\nname='app'\npath='"+dir+"'\ncommand='echo start >> starts; sleep 60'\n")
-	d := NewDaemon(cfg)
+	d := newDaemon(t, cfg)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "s.sock"))
@@ -221,7 +232,7 @@ func TestShutdownStopsRunningBuild(t *testing.T) {
 
 func TestSocketRoundTrip(t *testing.T) {
 	dir, _ := filepath.EvalSymlinks(t.TempDir())
-	d := NewDaemon(loadConfig(t, "[[project]]\nname='app'\nbranch='main'\npath='"+dir+"'\ncommand='echo build >> steps'\n"))
+	d := newDaemon(t, loadConfig(t, "[[project]]\nname='app'\nbranch='main'\npath='"+dir+"'\ncommand='echo build >> steps'\n"))
 
 	sock := filepath.Join(t.TempDir(), "s.sock")
 	ln, err := net.Listen("unix", sock)
@@ -235,6 +246,7 @@ func TestSocketRoundTrip(t *testing.T) {
 		t.Fatalf("send = %+v, %v; want status %q", resp, err, statusStarted)
 	}
 	waitFor(t, func() bool { return len(lines(t, filepath.Join(dir, "steps"))) == 1 })
+	d.wg.Wait()
 
 	if _, err := send(sock, Request{Name: "nope"}); err == nil || !strings.Contains(err.Error(), "unknown project") {
 		t.Fatalf("send unknown name error = %v, want unknown project", err)
@@ -263,7 +275,7 @@ func TestBuildAllSkipsProjectsBuiltAtCurrentCommit(t *testing.T) {
 
 	run := func(wantStatus string) {
 		t.Helper()
-		d := NewDaemon(cfg)
+		d := newDaemon(t, cfg)
 		if got := d.Handle(t.Context(), Request{All: true}).Projects["app"]; got != wantStatus {
 			t.Fatalf("build --all status = %q, want %q", got, wantStatus)
 		}
@@ -293,7 +305,7 @@ func TestBuildAllLeavesOffBranchAndFailedProjectsUnbuilt(t *testing.T) {
 	cfg := loadConfig(t, "[[project]]\nname='feature'\nbranch='main'\npath='"+onFeature+"'\ncommand='echo build >> steps'\n"+
 		"[[project]]\nname='failing'\npath='"+failing+"'\ncommand='exit 1'\n")
 
-	d := NewDaemon(cfg)
+	d := newDaemon(t, cfg)
 	got := d.Handle(t.Context(), Request{All: true}).Projects
 	d.wg.Wait()
 	if got["feature"] != statusIgnored || got["failing"] != statusStarted {
@@ -303,7 +315,74 @@ func TestBuildAllLeavesOffBranchAndFailedProjectsUnbuilt(t *testing.T) {
 		t.Fatalf("off-branch project built %d times, want 0", n)
 	}
 
-	if got := NewDaemon(cfg).Handle(t.Context(), Request{All: true}).Projects["failing"]; got != statusStarted {
+	d = newDaemon(t, cfg)
+	if got := d.Handle(t.Context(), Request{All: true}).Projects["failing"]; got != statusStarted {
 		t.Fatalf("failed build was recorded: status = %q, want %q", got, statusStarted)
+	}
+	d.wg.Wait()
+}
+
+func TestStatusReportsRunningThenFailedRun(t *testing.T) {
+	dir := gitRepo(t)
+	d := newDaemon(t, loadConfig(t, "[[project]]\nname='app'\npath='"+dir+"'\n"+
+		"command='echo compiling; while [ ! -e release ]; do sleep 0.01; done; echo boom >&2; exit 3'\n"))
+
+	d.Handle(t.Context(), Request{Name: "app"})
+	waitFor(t, func() bool {
+		runs := d.Handle(t.Context(), Request{Status: true}).Runs
+		return len(runs) == 1 && runs[0].Stage == "build"
+	})
+	d.Handle(t.Context(), Request{Name: "app"})
+	resp := d.Handle(t.Context(), Request{Status: true})
+	if resp.Runs[0].Result != resultRunning || !slices.Equal(resp.Queued, []string{"app"}) {
+		t.Fatalf("status during build = %+v, want a running run with app queued", resp)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.wg.Wait()
+
+	resp = d.Handle(t.Context(), Request{Status: true})
+	if len(resp.Runs) != 2 || len(resp.Queued) != 0 {
+		t.Fatalf("status after builds = %+v, want two runs and nothing queued", resp)
+	}
+	first := resp.Runs[1]
+	if first.Result != resultFailed || first.Stage != "build" || first.Error != "exit status 3" || first.Trigger != triggerManual {
+		t.Fatalf("first run = %+v, want a manual build failing with exit status 3", first)
+	}
+	output, err := os.ReadFile(first.Log)
+	if err != nil || !strings.Contains(string(output), "compiling\nboom\n") {
+		t.Fatalf("run log = %q, %v; want the command's stdout and stderr", output, err)
+	}
+}
+
+func TestHistorySurvivesRestartAndIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	h, err := openHistory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	for range maxRuns + 1 {
+		run := Run{Project: "app", Result: resultRunning}
+		h.Start(&run).Close()
+		logs = append(logs, run.Log)
+		run.Result = resultSucceeded
+		h.Update(run)
+	}
+	unfinished := Run{Project: "app", Result: resultRunning}
+	h.Start(&unfinished).Close()
+
+	h, err = openHistory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := h.Runs()
+	if len(runs) != maxRuns || runs[0].ID != unfinished.ID || runs[0].Result != resultInterrupted {
+		t.Fatalf("reloaded %d runs, newest %+v; want %d with the unfinished one interrupted", len(runs), runs[0], maxRuns)
+	}
+	if _, err := os.Stat(logs[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("log of pruned run still exists: %v", err)
 	}
 }

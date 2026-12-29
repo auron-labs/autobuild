@@ -22,7 +22,7 @@ command = "mise run install"          # runs with `sh -c` in the project directo
 post_build = ["notify-send built"]    # optional; runs only after a successful build
 ```
 
-Builds of one project never overlap. Commits that arrive during a build collapse into a single follow-up build. Failures, with the tail of the command output, are written to the daemon log (`journalctl --user -u autobuild`).
+Builds of one project never overlap. Commits that arrive during a build collapse into a single follow-up build. See [Status and logs](#status-and-logs) for what each build did.
 
 ## Hooks
 
@@ -44,8 +44,29 @@ autobuild notify
 | `autobuild notify` | Report the current repository to the daemon (for hooks) |
 | `autobuild build <name>` | Build now, regardless of branch |
 | `autobuild build --all` | Build every project on its tracked branch that is not built at its current commit |
+| `autobuild status [-n 10]` | Show what is building, what is queued, and recent runs |
 
 The socket defaults to `$XDG_RUNTIME_DIR/autobuild.sock`; override with `--socket`.
+
+## Status and logs
+
+`autobuild status` shows each running build with its current step, then recent runs with their result, duration, and failed step. (`autobuild daemon status` shows the state of the systemd service.)
+
+State lives in `$XDG_STATE_HOME/autobuild` (default `~/.local/state/autobuild`):
+
+- `runs.json`: the last 50 runs.
+- `logs/<ID>.log`: the full command output of each of those runs, written as the build runs, so `tail -f` follows it.
+
+The daemon logs triggers, builds, steps, and failures (with the tail of the command output) to stderr; for the service, read them with `journalctl --user -u autobuild`.
+
+### Sentry
+
+Set `SENTRY_DSN` to report daemon errors and failed builds. Command output is not sent. For the service, run `systemctl --user edit autobuild`, add the following, then `systemctl --user restart autobuild`:
+
+```ini
+[Service]
+Environment=SENTRY_DSN=https://key@host/1
+```
 
 ## Lockfile
 

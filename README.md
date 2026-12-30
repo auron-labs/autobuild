@@ -68,6 +68,24 @@ autobuild status
 To add another project, repeat steps 1, 2, and 4. The service notices changes to
 the config file within a few seconds, so there is nothing to restart.
 
+### Set up the hooks once for every repository
+
+Instead of repeating step 4 in each project, you can run this once:
+
+```sh
+autobuild hook --global
+```
+
+Every repository then tells autobuild about new commits and runs its own hooks
+as before. autobuild still only builds the projects in your config file.
+
+This uses Git's global `core.hooksPath` setting. If you already use that setting
+for something else, autobuild leaves it alone and tells you. A repository that
+sets its own `core.hooksPath`, as Husky does, ignores the global one, so
+autobuild warns you about any project where you still need step 4.
+
+To undo it, run `git config --global --unset core.hooksPath`.
+
 ## Configure your projects
 
 Each project is a `[[project]]` entry in `~/.config/autobuild/config.toml`:
@@ -178,6 +196,18 @@ script is left alone. Add `autobuild notify` to it yourself. A hook that isn't
 executable is also left alone; make it executable with `chmod +x` if you want it
 to run.
 
+**Another tool won't install its Git hooks.** After `autobuild hook --global`,
+some tools, such as pre-commit, refuse to install because `core.hooksPath` is
+set. Hide the setting while you install, and the hooks will run as usual:
+
+```sh
+GIT_CONFIG_GLOBAL=/dev/null pre-commit install
+```
+
+Git LFS may say that a hook already exists. You can ignore that, because
+autobuild's hooks run the Git LFS ones. Don't use `git lfs update --force`, which
+overwrites them; if you did, run `autobuild hook --global` again.
+
 **`connecting to daemon (is it running?)`** The service is stopped. Start it with
 `autobuild daemon start`.
 
@@ -187,7 +217,9 @@ to run.
   `post-checkout`. If the repository uses [hk](https://hk.jdx.dev) and hk is
   installed, the hooks go in `hk.pkl`, which you can commit: they do nothing for
   people who don't have autobuild. Otherwise they are added to the repository's
-  Git hooks, next to anything already there.
+  Git hooks, next to anything already there. `autobuild hook --global` writes its
+  hooks to `~/.config/autobuild/hooks`. They run every kind of hook a repository
+  has except `push-to-checkout`.
 - **Files.** Next to the config file, `autobuild.lock` records the last commit
   built for each project. Delete it to make `autobuild build --all` rebuild
   everything. Build history is in `~/.local/state/autobuild`, or

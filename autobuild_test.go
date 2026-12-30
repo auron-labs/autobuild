@@ -257,6 +257,8 @@ func TestSocketRoundTrip(t *testing.T) {
 // resolved path.
 func gitRepo(t *testing.T) string {
 	t.Helper()
+	// Keep the developer's own settings out, above all a global core.hooksPath.
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
 	dir, _ := filepath.EvalSymlinks(t.TempDir())
 	for _, args := range [][]string{
 		{"init", "-b", "main"},

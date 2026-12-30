@@ -56,11 +56,11 @@ func newRootCmd() *cobra.Command {
 				return err
 			}
 			if configPath == "" {
-				dir, err := os.UserConfigDir()
+				dir, err := configDir()
 				if err != nil {
-					return fmt.Errorf("locating config: %w", err)
+					return err
 				}
-				configPath = filepath.Join(dir, "autobuild", "config.toml")
+				configPath = filepath.Join(dir, "config.toml")
 			}
 			return runDaemon(configPath, sock)
 		},
@@ -75,6 +75,9 @@ func newRootCmd() *cobra.Command {
 		Short: "Report the current repository and branch to the daemon (for git hooks)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if os.Getenv(notifiedEnv) != "" {
+				return nil
+			}
 			root, err := git("rev-parse", "--show-toplevel")
 			if err != nil {
 				return err
@@ -145,11 +148,19 @@ func newRootCmd() *cobra.Command {
 		},
 	}
 
+	var global bool
 	hook := &cobra.Command{
 		Use:   "hook",
-		Short: "Add git hooks to the current repository that notify the daemon",
+		Short: "Add git hooks that notify the daemon to the current repository, or to all of them",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if global {
+				dir, err := configDir()
+				if err != nil {
+					return err
+				}
+				return installGlobalHooks(cmd.OutOrStdout(), dir)
+			}
 			root, err := git("rev-parse", "--show-toplevel")
 			if err != nil {
 				return err
@@ -157,6 +168,7 @@ func newRootCmd() *cobra.Command {
 			return installHooks(cmd.OutOrStdout(), root)
 		},
 	}
+	hook.Flags().BoolVar(&global, "global", false, "set git's global core.hooksPath to hooks that notify the daemon, then run each repository's own")
 
 	root.AddCommand(daemon, notify, rebuild, status, detect, hook)
 	return root
@@ -232,6 +244,14 @@ func runDaemon(configPath, sock string) (err error) {
 	}
 	slog.Info("daemon stopped")
 	return nil
+}
+
+func configDir() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("locating config: %w", err)
+	}
+	return filepath.Join(dir, "autobuild"), nil
 }
 
 func stateDir() (string, error) {

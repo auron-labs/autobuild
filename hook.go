@@ -20,8 +20,9 @@ const (
 	notifyCommand = "autobuild notify"
 	// The hook must not fail `git checkout` when the daemon is down.
 	hookLine = notifyCommand + " || true"
-	// hk.pkl is usually committed, so it also has to work without autobuild.
-	hkCheck = "if command -v autobuild >/dev/null; then " + hookLine + "; fi"
+	// For hooks that also have to work without autobuild: hk.pkl is usually
+	// committed, and the global hooks run in every repository.
+	optionalHookLine = "if command -v autobuild >/dev/null; then " + hookLine + "; fi"
 )
 
 var shellShebang = regexp.MustCompile(`^#!.*\b(sh|bash|zsh|dash)\b`)
@@ -161,7 +162,7 @@ func addToHkConfig(config string, hooks []string) (string, []string) {
 		return config, nil
 	}
 	step := func(indent string) string {
-		return indent + "[\"autobuild\"] {\n" + indent + "  check = \"" + hkCheck + "\"\n" + indent + "}\n"
+		return indent + "[\"autobuild\"] {\n" + indent + "  check = \"" + optionalHookLine + "\"\n" + indent + "}\n"
 	}
 	insert := func(at int, text string) {
 		config = config[:at] + text + config[at:]

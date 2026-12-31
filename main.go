@@ -121,11 +121,15 @@ func newRootCmd() *cobra.Command {
 	rebuild.Flags().BoolVar(&all, "all", false, "build every project on its tracked branch that is not built at its current commit")
 
 	var limit int
+	var watch bool
 	status := &cobra.Command{
 		Use:   "status",
 		Short: "Show what the daemon is building and its recent runs",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if watch {
+				return watchStatus(cmd.Context(), cmd.OutOrStdout(), socket, limit)
+			}
 			resp, err := send(cmd.Context(), socket, Request{Status: true})
 			if err != nil {
 				return err
@@ -134,6 +138,7 @@ func newRootCmd() *cobra.Command {
 		},
 	}
 	status.Flags().IntVarP(&limit, "limit", "n", 10, "number of finished runs to show")
+	status.Flags().BoolVar(&watch, "watch", false, "keep the status on screen and update it every second")
 
 	detect := &cobra.Command{
 		Use:   "detect",

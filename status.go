@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
+	"context"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -10,6 +12,41 @@ import (
 	"text/tabwriter"
 	"time"
 )
+
+const watchInterval = time.Second
+
+// watchStatus redraws the status in place every watchInterval until ctx is
+// cancelled or the daemon cannot be reached.
+func watchStatus(ctx context.Context, w io.Writer, socket string, limit int) error {
+	ticker := time.NewTicker(watchInterval)
+	defer ticker.Stop()
+	// The first frame clears the whole screen; later ones overwrite it, which
+	// keeps repeated frames out of the scrollback.
+	clearScreen := "\x1b[H\x1b[2J"
+	var frame bytes.Buffer
+	for {
+		resp, err := send(ctx, socket, Request{Status: true})
+		if err != nil {
+			return err
+		}
+		frame.Reset()
+		frame.WriteString(clearScreen)
+		if err := printStatus(&frame, resp, limit); err != nil {
+			return err
+		}
+		// A single write avoids flicker.
+		if _, err := w.Write(frame.Bytes()); err != nil {
+			return fmt.Errorf("writing status: %w", err)
+		}
+		clearScreen = "\x1b[H\x1b[J"
+
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
 
 // printStatus writes the builds in progress followed by up to limit finished
 // runs.

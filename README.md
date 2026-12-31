@@ -136,7 +136,8 @@ code.
 ## See what happened
 
 `autobuild status` shows what is building now, followed by the latest builds,
-how long they took, and which step failed. Add `-n 30` to see more.
+how long they took, and which step failed. Add `-n 30` to see more, or
+`--watch` to keep it on screen and update it every second until you press Ctrl+C.
 
 The full output of the last 50 builds is kept in
 `~/.local/state/autobuild/logs`, in a file named after the build's ID. Follow a
